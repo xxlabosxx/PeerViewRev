@@ -17,9 +17,17 @@ export default function Navbar() {
     <nav className="bg-white border-b border-gray-200 shadow-sm sticky top-0 z-50">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
         <div className="flex justify-between h-16 items-center">
-          <Link href="/" className="flex items-center gap-2">
-            <span className="text-xl font-bold text-gray-900 tracking-tighter">PeerRev</span>
-          </Link>
+          <div className="flex items-center gap-6">
+            <Link href="/" className="flex items-center gap-2">
+              <span className="text-xl font-bold text-gray-900 tracking-tighter">PeerRev</span>
+            </Link>
+            <Link
+              href="/resiliencia"
+              className="text-xs sm:text-sm font-medium text-amber-800 bg-amber-50 hover:bg-amber-100 border border-amber-200 px-3 py-1.5 rounded-lg transition-colors"
+            >
+              Resiliência / GlitchTip
+            </Link>
+          </div>
 
           <div className="flex items-center gap-4">
             {role !== 'NEUTRO' ? (

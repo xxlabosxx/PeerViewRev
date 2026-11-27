@@ -168,7 +168,7 @@ npm test
 cd ppw_server
 npm run start:dev
 
-# Terminal 2 — Frontend Next.js (porta 3001 ou 3000 conforme disponível)
+# Terminal 2 — Frontend Next.js (porta 3001, sem conflito com a porta 8000 do GlitchTip)
 cd ppw_client
 npm run dev
 ```
@@ -195,3 +195,74 @@ O registro completo de todos os prompts consultados, respostas brutas da IA, tre
 * 📄 **[`docs/ai.decisions.md`](./docs/ai.decisions.md)** (Documento consolidado)
 * 📂 **[`docs/atividade/`](./docs/atividade/)** (Tópicos individuais enumerados de 01 a 05)
 * 🖥️ **Catálogo Interativo (`DocsReferencia`):** Para abrir o gerador visual local na porta `3456`, execute `./DocsReferencia/start.sh` e acesse `http://localhost:3456`.
+
+---
+
+## 7. Quarto Trabalho Avaliativo — Resiliência Visual (Error Boundaries) e Monitoramento com GlitchTip
+
+O projeto integra **Error Boundaries** em duas camadas no Next.js App Router (`@sentry/nextjs`) com captura centralizada de exceções no **GlitchTip** (APM open source compatível com a API do Sentry) rodando via Docker.
+
+### Arquitetura de Portas (Sem Conflitos)
+| Serviço | Porta no Host | Observação |
+| :--- | :--- | :--- |
+| **Backend (`ppw_server` / NestJS)** | `3000` | API REST de submissões, Double-Blind e AuditLog |
+| **Frontend (`ppw_client` / Next.js)** | `3001` | Configurado em `ppw_client/package.json` (`next dev -p 3001`) |
+| **GlitchTip Web (`infra/docker-compose.yml`)** | `8000` | PostgreSQL e Redis isolados na rede interna do Compose |
+
+### Passo 1 — Subir o GlitchTip via Docker (Linux / WSL 2)
+
+```bash
+# 1. Subir PostgreSQL, Redis, migração, Web (porta 8000) e Worker Celery
+docker compose -f infra/docker-compose.yml up -d
+
+# Ou utilizando o script auxiliar (valida Docker e aguarda http://localhost:8000):
+./infra/setup-glitchtip.sh
+```
+
+> **Caso precise rodar a migração manualmente:**
+> ```bash
+> docker compose -f infra/docker-compose.yml run --rm migrate
+> ```
+
+### Passo 2 — Criar o Projeto no GlitchTip e Configurar a DSN
+
+1. Acesse **`http://localhost:8000`** e crie sua conta de administrador.
+2. Crie uma organização (ex.: `PeerViewRev`) e um novo projeto selecionando a plataforma **JavaScript / Next.js**.
+3. Copie a **DSN** gerada (formato `http://PUBLIC_KEY@localhost:8000/1`).
+4. Crie/edite o arquivo `ppw_client/.env.local` (baseado em [`ppw_client/.env.example`](./ppw_client/.env.example)):
+   ```env
+   NEXT_PUBLIC_SENTRY_DSN="http://SUA_CHAVE_AQUI@localhost:8000/1"
+   SENTRY_DSN="http://SUA_CHAVE_AQUI@localhost:8000/1"
+   NEXT_PUBLIC_APP_ENV="development"
+   ```
+
+### Passo 3 — Camadas de Resiliência Implementadas
+
+* **Error Boundaries de Rota (`error.tsx`):**
+  * [`ppw_client/src/app/resiliencia/error.tsx`](./ppw_client/src/app/resiliencia/error.tsx)
+  * [`ppw_client/src/app/submeter/error.tsx`](./ppw_client/src/app/submeter/error.tsx)
+  * [`ppw_client/src/app/artigo/[id]/editar/error.tsx`](./ppw_client/src/app/artigo/[id]/editar/error.tsx)
+  * Capturam erros de renderização client-side, Server Components e Server Actions, enviam automaticamente via `Sentry.captureException(error)` com tags/extras no `useEffect` e permitem recuperar o segmento com `reset()`.
+* **Error Boundary Raiz (`global-error.tsx`):**
+  * [`ppw_client/src/app/global-error.tsx`](./ppw_client/src/app/global-error.tsx)
+  * Renderiza obrigatoriamente `<html>` e `<body>` próprios para tratar falhas críticas no `app/layout.tsx` / `ProfileProvider`, reportando com nível `fatal` ao GlitchTip.
+* **Instrumentação Nativa Next.js 16:**
+  * [`ppw_client/src/instrumentation.ts`](./ppw_client/src/instrumentation.ts) (`register()` + `onRequestError = Sentry.captureRequestError`)
+  * [`ppw_client/src/instrumentation-client.ts`](./ppw_client/src/instrumentation-client.ts) + [`ppw_client/sentry.server.config.ts`](./ppw_client/sentry.server.config.ts) + [`ppw_client/sentry.edge.config.ts`](./ppw_client/sentry.edge.config.ts)
+
+### Passo 4 — Validar os Cenários de Falha Intencionais
+
+1. Inicie o frontend em `http://localhost:3001`:
+   ```bash
+   cd ppw_client
+   npm run dev
+   ```
+2. Acesse **`http://localhost:3001/resiliencia`** (ou clique em **Resiliência / GlitchTip** na barra superior) e teste os disparadores:
+   * **Cenário 1 — Erro de Renderização Client-side:** força exceção no formulário de submissão e testa recuperação com `reset()`.
+   * **Cenário 2 — Erro Assíncrono em Server Component:** navega para `/resiliencia?falha=banco-dados` simulando queda de banco antes da renderização.
+   * **Cenário 3 — Erro Assíncrono em Server Action:** simula falha na sanitização de metadados PDF (*Double-Blind*) no servidor.
+   * **Cenário 4 — Colapso Estrutural Raiz:** força falha dentro do `ProfileProvider` (`app/layout.tsx`) para acionar `global-error.tsx`.
+   * **Envio com Metadados Extras:** envia exceção controlada com tags e extras de negócio (*Optimistic Locking* / *AuditLog*).
+
+### Evidências de Teste
+Os roteiros e capturas de tela ficam organizados em [`docs/evidencias/`](./docs/evidencias/).
