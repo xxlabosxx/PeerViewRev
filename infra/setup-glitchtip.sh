@@ -32,8 +32,8 @@ if ! docker info >/dev/null 2>&1; then
   exit 1
 fi
 
-echo "[1/3] Subindo containers (postgres, redis, migrate, web, worker)..."
-docker compose -f "$COMPOSE_FILE" up -d
+echo "[1/3] Subindo containers (postgres, redis, migrate, web)..."
+docker compose -f "$COMPOSE_FILE" up -d --remove-orphans
 
 echo "[2/3] Garantindo migração do banco do GlitchTip..."
 docker compose -f "$COMPOSE_FILE" run --rm migrate

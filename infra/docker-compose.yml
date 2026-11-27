@@ -1,6 +1,7 @@
 x-environment: &default-environment
   DATABASE_URL: postgres://postgres:postgres@postgres:5432/postgres
   REDIS_URL: redis://redis:6379/0
+  VALKEY_URL: redis://redis:6379/0
   SECRET_KEY: "peerviewrev-glitchtip-secret-key-2026-local-apm"
   PORT: "8000"
   GLITCHTIP_DOMAIN: "http://localhost:8000"
@@ -9,7 +10,7 @@ x-environment: &default-environment
   ENABLE_USER_REGISTRATION: "true"
   ENABLE_OPEN_USER_REGISTRATION: "true"
   ENABLE_ORGANIZATION_CREATION: "true"
-  CELERY_WORKER_CONCURRENCY: "1"
+  VTASKS_CONCURRENCY: "1"
 
 services:
   postgres:
@@ -61,19 +62,8 @@ services:
       redis:
         condition: service_healthy
     restart: unless-stopped
-
-  worker:
-    image: glitchtip/glitchtip:latest
-    command: ./bin/run-celery-with-beat.sh
-    environment: *default-environment
-    depends_on:
-      migrate:
-        condition: service_completed_successfully
-      postgres:
-        condition: service_healthy
-      redis:
-        condition: service_healthy
-    restart: unless-stopped
+    # Nota: No GlitchTip v6+, o processo principal (./bin/start.sh) ja executa
+    # o servidor HTTP e o worker de fila de tarefas unificados via Redis/Valkey.
 
 volumes:
   glitchtip-pgdata:
