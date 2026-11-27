@@ -12,6 +12,7 @@ interface ProfileContextData {
   instituicao: string;
   login: (userId: string, nome: string, role: Role, email?: string, instituicao?: string) => void;
   logout: () => void;
+  forcarColapsoGlobal: () => void;
 }
 
 const ProfileContext = createContext<ProfileContextData>({} as ProfileContextData);
@@ -23,6 +24,7 @@ export const ProfileProvider = ({ children }: { children: React.ReactNode }) => 
   const [email, setEmail] = useState<string>('');
   const [instituicao, setInstituicao] = useState<string>('');
   const [mounted, setMounted] = useState(false);
+  const [colapsoGlobal, setColapsoGlobal] = useState(false);
 
   useEffect(() => {
     const savedRole = localStorage.getItem('@App:role') as Role;
@@ -75,12 +77,24 @@ export const ProfileProvider = ({ children }: { children: React.ReactNode }) => 
     localStorage.removeItem('@App:instituicao');
   };
 
+  const forcarColapsoGlobal = () => {
+    setColapsoGlobal(true);
+  };
+
+  if (colapsoGlobal) {
+    throw new Error(
+      'Colapso Crítico no RootLayout: falha estrutural ao validar sessão editorial no contexto raiz do PeerViewRev',
+    );
+  }
+
   if (!mounted) {
     return null;
   }
 
   return (
-    <ProfileContext.Provider value={{ role, userId, nome, email, instituicao, login, logout }}>
+    <ProfileContext.Provider
+      value={{ role, userId, nome, email, instituicao, login, logout, forcarColapsoGlobal }}
+    >
       {children}
     </ProfileContext.Provider>
   );
