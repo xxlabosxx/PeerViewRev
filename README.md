@@ -310,52 +310,52 @@ ppw_server/src/modules/submissao/
     * `ListArtigosSummaryQuery` → `ArtigoSummaryReadDto[]`: campos achatados, nomes resolvidos e contadores pré-calculados (`totalRevisores`, `totalRevisoes`, `mediaNotas`, `totalEventosAuditoria`, `jaAvaliadoPeloUsuario`, `prontoParaDecisaoEditorial`), sem trafegar listas brutas de pareceres ou histórico de auditoria nos cards.
     * `GetArtigoByIdQuery` → `ArtigoDetailReadDto`: projeção sob demanda com pareceres e trilha `AuditLog` já sanitizados pelas regras *Double-Blind* do perfil ativo.
 
-### 8.2. Diagrama de Fluxo — Caminho de um Command vs. Caminho de uma Query
+### 8.2. Diagramas de Fluxo — Caminho de um Command vs. Caminho de uma Query
 
+#### Fluxo de Escrita (Command)
 ```mermaid
-flowchart TB
-    subgraph Frontend["Frontend Next.js (ppw_client)"]
-        UI_Write["Ação de Negócio na UI (Submeter / Avaliar / Decidir Status)"]
-        UI_List["Dashboard Cards (Listagem Enxuta)"]
-        UI_Detail["Expansão de Detalhes / Tela de Edição"]
-    end
+sequenceDiagram
+    actor UI as Next.js (ppw_client)
+    participant Ctrl as SubmissaoCommandsController
+    participant Cmd as DecidirStatusArtigoCommand
+    participant Hdl as DecidirStatusArtigoHandler
+    participant Agg as ArtigoEntity (Domínio)
+    participant Repo as ArtigoWriteRepository
+    participant DB as PostgreSQL / InMemory
 
-    subgraph WriteSide["Caminho de Escrita — Command Stack (Mutação)"]
-        CmdCtrl["SubmissaoCommandsController (POST / PUT / PATCH / DELETE)"]
-        CmdObj["Command DTO (ex.: DecidirStatusArtigoCommand)"]
-        CmdHandler["CommandHandler (ex.: DecidirStatusArtigoHandler)"]
-        DomainAgg["Agregado ArtigoEntity + Value Objects (Valida Guardas FSM & COI)"]
-        WriteRepo["ArtigoWriteRepository (Transação ACID + Optimistic Lock + AuditLog)"]
-    end
+    UI->>Ctrl: PATCH /submissoes/artigo/:id/decidir
+    Ctrl->>Cmd: new DecidirStatusArtigoCommand(...)
+    Ctrl->>Hdl: execute(command)
+    Hdl->>Repo: buscarPorId(artigoId)
+    Repo->>DB: SELECT agregado atual
+    DB-->>Repo: Dados do artigo
+    Repo-->>Hdl: ArtigoEntity hidratado
+    Hdl->>Agg: decidirStatus(ACEITO / REJEITADO)
+    Note over Agg: Valida guardas da FSM e regras de negócio
+    Hdl->>Repo: salvarComAuditoria(artigo, auditoria)
+    Repo->>DB: Transação ACID (Optimistic Lock + INSERT AuditLog)
+    Hdl-->>Ctrl: Retorna apenas id (nunca a entidade completa)
+    Ctrl-->>UI: HTTP 200 (id) ou HTTP 204 (void)
+```
 
-    subgraph Database["Persistência (PostgreSQL / InMemory Store)"]
-        DB[("Tabelas artigos, revisoes, audit_logs")]
-    end
+#### Fluxo de Leitura (Query — Side-Effect Free)
+```mermaid
+flowchart TD
+    UI_List["Next.js Dashboard (Listagem de Cards)"] -->|"GET /submissoes/artigos"| QryCtrl["SubmissaoQueriesController"]
+    UI_Detail["Next.js Detalhe / Edição"] -->|"GET /submissoes/artigo/:id"| QryCtrl
 
-    subgraph ReadSide["Caminho de Leitura — Query Stack (Side-Effect Free)"]
-        QryCtrl["SubmissaoQueriesController (GET /artigos | GET /artigo/:id)"]
-        QryObj["Query Object (ListArtigosSummaryQuery | GetArtigoByIdQuery)"]
-        QryHandler["QueryHandler (Filtra Visibilidade RBAC)"]
-        ReadRepo["ArtigoReadRepository (Leitura Pura sem Entidades de Escrita)"]
-        Projector["ArtigoReadProjector (Joins Resolvidos + Contadores + Máscara Double-Blind)"]
-        ReadDtos["Read Models (ArtigoSummaryReadDto | ArtigoDetailReadDto)"]
-    end
+    QryCtrl -->|"ListArtigosSummaryQuery"| ListHdl["ListArtigosSummaryHandler"]
+    QryCtrl -->|"GetArtigoByIdQuery"| GetHdl["GetArtigoByIdHandler"]
 
-    UI_Write -->|"1. Envia payload de intenção"| CmdCtrl
-    CmdCtrl -->|"2. Instancia"| CmdObj
-    CmdObj -->|"3. Despacha"| CmdHandler
-    CmdHandler -->|"4. Hidrata e executa invariantes"| DomainAgg
-    DomainAgg -->|"5. Persiste estado + auditoria"| WriteRepo
-    WriteRepo -->|"6. INSERT / UPDATE atômico"| DB
-    CmdHandler -.->|"7. Retorna apenas { id } ou void (204)"| UI_Write
+    ListHdl -->|"Consulta plana sem entidades de escrita"| ReadRepo["ArtigoReadRepository"]
+    GetHdl -->|"Consulta plana + checagem RBAC"| ReadRepo
 
-    UI_List -->|"A1. GET /submissoes/artigos"| QryCtrl
-    UI_Detail -->|"A2. GET /submissoes/artigo/:id"| QryCtrl
-    QryCtrl -->|"B. Instancia"| QryObj
-    QryObj -->|"C. Executa"| QryHandler
-    QryHandler -->|"D. Consulta registros planos"| ReadRepo
-    DB -->|"E. Dados brutos"| ReadRepo
-    ReadRepo -->|"F. Projeta por perfil"| Projector
-    Projector -->|"G. Materializa DTO de Projeção"| ReadDtos
-    ReadDtos -.->|"H. JSON otimizado para a tela"| Frontend
+    ReadRepo -->|"SELECT otimizado"| DB[("PostgreSQL / InMemory Store")]
+    DB -->|"ArtigoReadRecord puro"| Projector["ArtigoReadProjector (Joins + Contadores + Double-Blind)"]
+
+    Projector -->|"Campos achatados e contadores"| SummaryDto["ArtigoSummaryReadDto[]"]
+    Projector -->|"Pareceres e trilha AuditLog"| DetailDto["ArtigoDetailReadDto"]
+
+    SummaryDto -.->|"JSON enxuto"| UI_List
+    DetailDto -.->|"JSON sob demanda"| UI_Detail
 ```

@@ -108,13 +108,15 @@ export default function Dashboard() {
 
   useEffect(() => {
     let ativo = true;
-    setDetalhesPorId({});
-    setExpandidosIds({});
     const carregarDados = async () => {
       if (role === 'EDITOR') {
         await buscarRevisores();
       } else if (ativo) {
         setRevisores([]);
+      }
+      if (ativo) {
+        setDetalhesPorId({});
+        setExpandidosIds({});
       }
       await buscarArtigos();
     };
