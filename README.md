@@ -13,9 +13,9 @@ O **PeerViewRev** é uma plataforma web completa para gerenciamento do ciclo de 
 O backend (`ppw_server`) foi construído em **NestJS + TypeScript + Prisma ORM (PostgreSQL)** seguindo **Arquitetura Hexagonal (Ports & Adapters)**, **Domain-Driven Design (DDD)** e os princípios **SOLID**:
 
 * **Camada de Domínio (`src/modules/*/domain`):** Entidades ricas (`ArtigoEntity`, `RevisaoEntity`, `AuditLogEntity`, `Usuario`) e *Value Objects* (`StatusArtigoValueObject`, `ManuscritoValueObject`) 100% puros, sem acoplamento ao Prisma ou ao framework HTTP.
-* **Camada de Aplicação (`src/modules/*/application`):** Casos de Uso (*Use Cases*) e *Services* segregados em leitura (*Read*) e escrita (*Write* / CQRS leve), aplicando o **SRP** (*Single Responsibility Principle*) e o **OCP** (*Open/Closed Principle*).
-* **Camada de Infraestrutura (`src/modules/*/infrastructure`):** Adaptadores intercambiáveis que implementam as portas do domínio (`ArtigoPrismaWriteRepository`, `ArtigoPrismaReadRepository`, `ArtigoInMemoryWriteRepository`, `ArtigoInMemoryReadRepository`), respeitando o **LSP** (*Liskov Substitution Principle*), além do sanitizador de PDFs (`PdfSanitizerService` com `pdf-lib`).
-* **Frontend (`ppw_client`):** Aplicação **Next.js (App Router) + Tailwind CSS** integrada ao fluxo da máquina de estados, upload duplo de PDFs e visualização da trilha de auditoria.
+* **Segregação CQRS Estrita (`src/modules/submissao/{commands,queries,dtos,controllers}`):** Separação física e lógica entre **Commands** orientados a intenção de negócio (retornando exclusivamente `void` ou `{ id }`) e **Queries** *side-effect free* que retornam **Read Models** projetados para o Next.js (`ArtigoSummaryReadDto` e `ArtigoDetailReadDto`).
+* **Camada de Infraestrutura (`src/modules/*/infrastructure`):** Adaptadores intercambiáveis que implementam as portas do domínio (`ArtigoPrismaWriteRepository`, `ArtigoPrismaReadRepository`, `ArtigoInMemoryWriteRepository`, `ArtigoInMemoryReadRepository`), respeitando o **LSP** (*Liskov Substitution Principle*), projetores puros de leitura (`ArtigoReadProjector`) e sanitizador de PDFs (`PdfSanitizerService` com `pdf-lib`).
+* **Frontend (`ppw_client`):** Aplicação **Next.js (App Router) + Tailwind CSS** consumindo contratos estritamente segregados de Commands e Queries, integrada à máquina de estados, upload duplo de PDFs e trilha de auditoria.
 
 ---
 
@@ -124,7 +124,7 @@ stateDiagram-v2
 
 ## 4. Mecanismos de Complexidade Implementados
 
-1. **Double-Blind Review Completo no Backend (`ArtigoMappers` + `PdfSanitizerService`):**
+1. **Double-Blind Review Completo no Backend (`ArtigoReadProjector` + `PdfSanitizerService`):**
    * **Sanitização de Payload HTTP por Perfil:** O backend filtra os dados antes de serializar o JSON — revisores recebem `autorId: "ANONIMO"` e não recebem o link do PDF identificado até que o artigo alcance o estado `PUBLICADO`; autores recebem os pareceres com revisores mascarados (`Revisor #1`, `Revisor #2`).
    * **Limpeza Automática de Metadados PDF (`pdf-lib`):** Durante o upload do manuscrito anonimizado, o backend remove `Author`, `Title`, `Subject`, `Keywords`, `Creator` e `Producer` dos metadados internos do binário PDF.
    * **Prevenção de Conflito de Interesse Institucional (*COI*):** Bloqueia a atribuição caso autor e revisor compartilhem a mesma instituição (normalizada sem acentos/caixa) ou o mesmo domínio de e-mail institucional (ex.: `@ifsp.edu.br`, `@usp.br`), ignorando provedores públicos (`gmail.com`, `outlook.com`, etc.).
@@ -266,3 +266,96 @@ docker compose -f infra/docker-compose.yml up -d
 
 ### Evidências de Teste
 Os roteiros e capturas de tela ficam organizados em [`docs/evidencias/`](./docs/evidencias/).
+
+---
+
+## 8. Quinto Trabalho Avaliativo — Refatoração para CQRS Estrito (`refactor/cqrs`)
+
+O módulo principal [`ppw_server/src/modules/submissao`](./ppw_server/src/modules/submissao) foi integralmente refatorado para **CQRS (*Command Query Responsibility Segregation*)**, eliminando *services* e DTOs genéricos legados (`application/service`, `application/use-case`, `presentation`) e desacoplando completamente o modelo de mutação de domínio do modelo de projeção consumido pelo Next.js.
+
+### 8.1. Divisão Física e Lógica do Módulo
+
+```text
+ppw_server/src/modules/submissao/
+├── commands/                                  # Intenções de negócio (Escrita / Mutação)
+│   ├── submeter-artigo.command.ts / .handler.ts
+│   ├── atualizar-manuscrito.command.ts / .handler.ts
+│   ├── excluir-artigo.command.ts / .handler.ts
+│   ├── assumir-edicao-artigo.command.ts / .handler.ts
+│   ├── abandonar-edicao-artigo.command.ts / .handler.ts
+│   ├── atribuir-revisor.command.ts / .handler.ts
+│   ├── desatribuir-revisor.command.ts / .handler.ts
+│   ├── submeter-parecer-revisao.command.ts / .handler.ts
+│   ├── decidir-status-artigo.command.ts / .handler.ts
+│   └── publicar-artigo.command.ts / .handler.ts
+├── queries/                                   # Consultas otimizadas e livres de efeitos colaterais
+│   ├── list-artigos-summary.query.ts / .handler.ts
+│   └── get-artigo-by-id.query.ts / .handler.ts
+├── dtos/                                      # Read Models exclusivos de exibição
+│   └── artigo-read.dto.ts                     # ArtigoSummaryReadDto & ArtigoDetailReadDto
+├── controllers/                               # Endpoints HTTP segregados
+│   ├── submissao-commands.controller.ts       # POST / PUT / PATCH / DELETE
+│   └── submissao-queries.controller.ts        # GET
+├── domain/                                    # Agregado ArtigoEntity, VOs e Portas
+└── infrastructure/                            # Repositórios Write/Read, ArtigoReadProjector e PDF
+```
+
+* **Commands (Escrita):**
+  * Expressam estritamente a intenção de negócio do domínio editorial científico (ex.: `SubmeterArtigoCommand`, `AssumirEdicaoArtigoCommand`, `AtribuirRevisorCommand`, `SubmeterParecerRevisaoCommand`, `DecidirStatusArtigoCommand`, `PublicarArtigoCommand`).
+  * Carregam e persistem o agregado `ArtigoEntity` exclusivamente via `ArtigoWriteRepository`, validando invariantes da FSM, conflito institucional (*COI*), *Optimistic Locking* e `AuditLog` transacional.
+  * **Retorno mínimo obrigatório:** retornam apenas `{ id: string }` ou `void` (`HTTP 204 No Content`), nunca expondo a entidade ou objeto recém-salvo.
+* **Queries (Leitura):**
+  * 100% *side-effect free*: não instanciam `ArtigoEntity`, não disparam regras de escrita e não alteram estado.
+  * Retornam projeções dedicadas ao frontend Next.js ([`ppw_client/src/services/api.ts`](./ppw_client/src/services/api.ts)):
+    * `ListArtigosSummaryQuery` → `ArtigoSummaryReadDto[]`: campos achatados, nomes resolvidos e contadores pré-calculados (`totalRevisores`, `totalRevisoes`, `mediaNotas`, `totalEventosAuditoria`, `jaAvaliadoPeloUsuario`, `prontoParaDecisaoEditorial`), sem trafegar listas brutas de pareceres ou histórico de auditoria nos cards.
+    * `GetArtigoByIdQuery` → `ArtigoDetailReadDto`: projeção sob demanda com pareceres e trilha `AuditLog` já sanitizados pelas regras *Double-Blind* do perfil ativo.
+
+### 8.2. Diagramas de Fluxo — Caminho de um Command vs. Caminho de uma Query
+
+#### Fluxo de Escrita (Command)
+```mermaid
+sequenceDiagram
+    actor UI as Next.js (ppw_client)
+    participant Ctrl as SubmissaoCommandsController
+    participant Cmd as DecidirStatusArtigoCommand
+    participant Hdl as DecidirStatusArtigoHandler
+    participant Agg as ArtigoEntity (Domínio)
+    participant Repo as ArtigoWriteRepository
+    participant DB as PostgreSQL / InMemory
+
+    UI->>Ctrl: PATCH /submissoes/artigo/:id/decidir
+    Ctrl->>Cmd: new DecidirStatusArtigoCommand(...)
+    Ctrl->>Hdl: execute(command)
+    Hdl->>Repo: buscarPorId(artigoId)
+    Repo->>DB: SELECT agregado atual
+    DB-->>Repo: Dados do artigo
+    Repo-->>Hdl: ArtigoEntity hidratado
+    Hdl->>Agg: decidirStatus(ACEITO / REJEITADO)
+    Note over Agg: Valida guardas da FSM e regras de negócio
+    Hdl->>Repo: salvarComAuditoria(artigo, auditoria)
+    Repo->>DB: Transação ACID (Optimistic Lock + INSERT AuditLog)
+    Hdl-->>Ctrl: Retorna apenas id (nunca a entidade completa)
+    Ctrl-->>UI: HTTP 200 (id) ou HTTP 204 (void)
+```
+
+#### Fluxo de Leitura (Query — Side-Effect Free)
+```mermaid
+flowchart TD
+    UI_List["Next.js Dashboard (Listagem de Cards)"] -->|"GET /submissoes/artigos"| QryCtrl["SubmissaoQueriesController"]
+    UI_Detail["Next.js Detalhe / Edição"] -->|"GET /submissoes/artigo/:id"| QryCtrl
+
+    QryCtrl -->|"ListArtigosSummaryQuery"| ListHdl["ListArtigosSummaryHandler"]
+    QryCtrl -->|"GetArtigoByIdQuery"| GetHdl["GetArtigoByIdHandler"]
+
+    ListHdl -->|"Consulta plana sem entidades de escrita"| ReadRepo["ArtigoReadRepository"]
+    GetHdl -->|"Consulta plana + checagem RBAC"| ReadRepo
+
+    ReadRepo -->|"SELECT otimizado"| DB[("PostgreSQL / InMemory Store")]
+    DB -->|"ArtigoReadRecord puro"| Projector["ArtigoReadProjector (Joins + Contadores + Double-Blind)"]
+
+    Projector -->|"Campos achatados e contadores"| SummaryDto["ArtigoSummaryReadDto[]"]
+    Projector -->|"Pareceres e trilha AuditLog"| DetailDto["ArtigoDetailReadDto"]
+
+    SummaryDto -.->|"JSON enxuto"| UI_List
+    DetailDto -.->|"JSON sob demanda"| UI_Detail
+```

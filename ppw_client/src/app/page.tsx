@@ -2,7 +2,12 @@
 
 import { useCallback, useEffect, useState } from 'react';
 import Link from 'next/link';
-import { api, Artigo, RevisorDetalhe, UsuarioItem } from '../services/api';
+import {
+  api,
+  ArtigoDetailReadDto,
+  ArtigoSummaryReadDto,
+  UsuarioItem,
+} from '../services/api';
 import { useProfile } from '../contexts/ProfileContext';
 
 function normalizarInstituicao(valor?: string): string {
@@ -19,7 +24,10 @@ function getErrorMessage(err: unknown, fallback: string): string {
 
 export default function Dashboard() {
   const { role, userId } = useProfile();
-  const [artigos, setArtigos] = useState<Artigo[]>([]);
+  const [artigos, setArtigos] = useState<ArtigoSummaryReadDto[]>([]);
+  const [detalhesPorId, setDetalhesPorId] = useState<Record<string, ArtigoDetailReadDto>>({});
+  const [expandidosIds, setExpandidosIds] = useState<Record<string, boolean>>({});
+  const [carregandoDetalheId, setCarregandoDetalheId] = useState<string | null>(null);
   const [revisores, setRevisores] = useState<UsuarioItem[]>([]);
   const [carregando, setCarregando] = useState(true);
 
@@ -28,54 +36,17 @@ export default function Dashboard() {
   const [selectedRevisoresIds, setSelectedRevisoresIds] = useState<string[]>([]);
 
   const [isReviewModalOpen, setIsReviewModalOpen] = useState(false);
-  const [reviewData, setReviewData] = useState({ nota: 0, comentarios: '', estaAprovado: false });
+  const [reviewData, setReviewData] = useState({ nota: 5, comentarios: '', estaAprovado: true });
 
   const [isDecideModalOpen, setIsDecideModalOpen] = useState(false);
   const [decideStatus, setDecideStatus] = useState<'ACEITO' | 'REJEITADO'>('ACEITO');
   const [decideJustificativa, setDecideJustificativa] = useState('');
 
   const [isDeleteModalOpen, setIsDeleteModalOpen] = useState(false);
-  const [artigoParaExcluir, setArtigoParaExcluir] = useState<Artigo | null>(null);
+  const [artigoParaExcluir, setArtigoParaExcluir] = useState<ArtigoSummaryReadDto | null>(null);
 
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
-
-  const buscarRevisores = useCallback(async () => {
-    try {
-      const data = await api.getRevisores();
-      setRevisores(data);
-    } catch (error) {
-      console.error('Erro ao buscar revisores:', error);
-    }
-  }, []);
-
-  const buscarArtigos = useCallback(async () => {
-    try {
-      const data = await api.getArtigos({ userId, role });
-      setArtigos(data);
-    } catch (error: unknown) {
-      console.error('Erro ao buscar artigos:', error);
-      setArtigos([]);
-    } finally {
-      setCarregando(false);
-    }
-  }, [role, userId]);
-
-  useEffect(() => {
-    let ativo = true;
-    const carregarDados = async () => {
-      if (role === 'EDITOR') {
-        await buscarRevisores();
-      } else if (ativo) {
-        setRevisores([]);
-      }
-      await buscarArtigos();
-    };
-    void carregarDados();
-    return () => {
-      ativo = false;
-    };
-  }, [role, buscarRevisores, buscarArtigos]);
 
   const showMessage = (msg: string, type: 'error' | 'success') => {
     if (type === 'error') {
@@ -87,11 +58,90 @@ export default function Dashboard() {
     }
   };
 
+  const buscarRevisores = useCallback(async () => {
+    try {
+      const data = await api.getRevisores();
+      setRevisores(data);
+    } catch (error) {
+      console.error('Erro ao buscar revisores:', error);
+    }
+  }, []);
+
+  const carregarDetalheArtigo = useCallback(
+    async (artigoId: string) => {
+      try {
+        setCarregandoDetalheId(artigoId);
+        const detail = await api.getArtigoById(artigoId, { userId, role });
+        setDetalhesPorId((prev) => ({ ...prev, [artigoId]: detail }));
+        return detail;
+      } catch (err: unknown) {
+        showMessage(getErrorMessage(err, 'Erro ao carregar detalhes do artigo'), 'error');
+        return null;
+      } finally {
+        setCarregandoDetalheId(null);
+      }
+    },
+    [role, userId],
+  );
+
+  const buscarArtigos = useCallback(
+    async (artigoAfetadoId?: string) => {
+      try {
+        const data = await api.listArtigosSummary({ userId, role });
+        setArtigos(data);
+
+        if (artigoAfetadoId && expandidosIds[artigoAfetadoId]) {
+          const detail = await api.getArtigoById(artigoAfetadoId, { userId, role }).catch(() => null);
+          if (detail) {
+            setDetalhesPorId((prev) => ({ ...prev, [artigoAfetadoId]: detail }));
+          }
+        }
+      } catch (error: unknown) {
+        console.error('Erro ao buscar resumo de artigos:', error);
+        setArtigos([]);
+      } finally {
+        setCarregando(false);
+      }
+    },
+    [role, userId, expandidosIds],
+  );
+
+  useEffect(() => {
+    let ativo = true;
+    const carregarDados = async () => {
+      if (role === 'EDITOR') {
+        await buscarRevisores();
+      } else if (ativo) {
+        setRevisores([]);
+      }
+      if (ativo) {
+        setDetalhesPorId({});
+        setExpandidosIds({});
+      }
+      await buscarArtigos();
+    };
+    void carregarDados();
+    return () => {
+      ativo = false;
+    };
+  }, [role, userId, buscarRevisores]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const toggleDetalhesArtigo = async (artigoId: string) => {
+    const estaExpandido = Boolean(expandidosIds[artigoId]);
+    if (estaExpandido) {
+      setExpandidosIds((prev) => ({ ...prev, [artigoId]: false }));
+      return;
+    }
+
+    setExpandidosIds((prev) => ({ ...prev, [artigoId]: true }));
+    await carregarDetalheArtigo(artigoId);
+  };
+
   const handleAssumirArtigo = async (artigoId: string) => {
     try {
-      await api.assumirArtigo(artigoId, userId);
+      await api.assumirEdicaoArtigo(artigoId, userId);
       showMessage('Artigo assumido com sucesso!', 'success');
-      buscarArtigos();
+      await buscarArtigos(artigoId);
     } catch (err: unknown) {
       showMessage(getErrorMessage(err, 'Erro ao assumir artigo'), 'error');
     }
@@ -99,9 +149,9 @@ export default function Dashboard() {
 
   const handleAbandonarArtigo = async (artigoId: string) => {
     try {
-      await api.abandonarArtigo(artigoId);
-      showMessage('Artigo abandonado!', 'success');
-      buscarArtigos();
+      await api.abandonarEdicaoArtigo(artigoId);
+      showMessage('Edição do artigo abandonada!', 'success');
+      await buscarArtigos(artigoId);
     } catch (err: unknown) {
       showMessage(getErrorMessage(err, 'Erro ao abandonar artigo'), 'error');
     }
@@ -111,7 +161,7 @@ export default function Dashboard() {
     try {
       await api.desatribuirRevisor(artigoId, revisorId);
       showMessage('Revisor desatribuído!', 'success');
-      buscarArtigos();
+      await buscarArtigos(artigoId);
     } catch (err: unknown) {
       showMessage(getErrorMessage(err, 'Erro ao desatribuir revisor'), 'error');
     }
@@ -126,12 +176,14 @@ export default function Dashboard() {
   const handleAssignReviewer = async () => {
     if (!selectedArtigoId || selectedRevisoresIds.length === 0) return;
     try {
-      await Promise.all(selectedRevisoresIds.map(revisorId => 
-        api.atribuirRevisor({ artigoId: selectedArtigoId, revisorId })
-      ));
+      await Promise.all(
+        selectedRevisoresIds.map((revisorId) =>
+          api.atribuirRevisor({ artigoId: selectedArtigoId, revisorId }),
+        ),
+      );
       showMessage('Revisores atribuídos com sucesso!', 'success');
       setIsAssignModalOpen(false);
-      buscarArtigos();
+      await buscarArtigos(selectedArtigoId);
     } catch (err: unknown) {
       showMessage(getErrorMessage(err, 'Erro ao atribuir'), 'error');
     }
@@ -147,14 +199,14 @@ export default function Dashboard() {
   const handleDecideStatus = async () => {
     if (!selectedArtigoId) return;
     try {
-      await api.decidirStatus(
+      const { id } = await api.decidirStatusArtigo(
         selectedArtigoId,
         decideStatus,
         decideJustificativa.trim() || undefined,
       );
       showMessage('Status decidido e AuditLog gravado em transação ACID!', 'success');
       setIsDecideModalOpen(false);
-      buscarArtigos();
+      await buscarArtigos(id);
     } catch (err: unknown) {
       showMessage(getErrorMessage(err, 'Erro ao decidir status'), 'error');
     }
@@ -162,15 +214,15 @@ export default function Dashboard() {
 
   const handlePublicarArtigo = async (artigoId: string) => {
     try {
-      await api.publicarArtigo(artigoId);
+      const { id } = await api.publicarArtigo(artigoId);
       showMessage('Artigo publicado! Identidades reveladas.', 'success');
-      buscarArtigos();
+      await buscarArtigos(id);
     } catch (err: unknown) {
       showMessage(getErrorMessage(err, 'Erro ao publicar artigo'), 'error');
     }
   };
 
-  const openDeleteModal = (artigo: Artigo) => {
+  const openDeleteModal = (artigo: ArtigoSummaryReadDto) => {
     setArtigoParaExcluir(artigo);
     setIsDeleteModalOpen(true);
   };
@@ -182,23 +234,26 @@ export default function Dashboard() {
       showMessage('Artigo excluído com sucesso!', 'success');
       setIsDeleteModalOpen(false);
       setArtigoParaExcluir(null);
-      buscarArtigos();
+      await buscarArtigos();
     } catch (err: unknown) {
       showMessage(getErrorMessage(err, 'Erro ao excluir artigo'), 'error');
     }
   };
 
-  const openReviewModal = (artigoId: string) => {
-    setSelectedArtigoId(artigoId);
-    const artigo = artigos.find(a => a.id === artigoId);
-    const existingReview = artigo?.revisoes.find(r => r.revisorId === userId);
-    
-    if (existingReview) {
-      setReviewData({ 
-        nota: existingReview.nota, 
-        comentarios: existingReview.comentarios, 
-        estaAprovado: existingReview.estaAprovado 
-      });
+  const openReviewModal = async (artigo: ArtigoSummaryReadDto) => {
+    setSelectedArtigoId(artigo.id);
+    if (artigo.jaAvaliadoPeloUsuario) {
+      const detail = detalhesPorId[artigo.id] ?? (await carregarDetalheArtigo(artigo.id));
+      const existingReview = detail?.revisoes.find((r) => r.revisorId === userId);
+      if (existingReview) {
+        setReviewData({
+          nota: existingReview.nota,
+          comentarios: existingReview.comentarios,
+          estaAprovado: existingReview.estaAprovado,
+        });
+      } else {
+        setReviewData({ nota: 5, comentarios: '', estaAprovado: true });
+      }
     } else {
       setReviewData({ nota: 5, comentarios: '', estaAprovado: true });
     }
@@ -208,16 +263,16 @@ export default function Dashboard() {
   const handleSubmitReview = async () => {
     if (!selectedArtigoId) return;
     try {
-      await api.submeterRevisao({
+      await api.submeterParecerRevisao({
         artigoId: selectedArtigoId,
         revisorId: userId,
         nota: Number(reviewData.nota),
         comentarios: reviewData.comentarios,
-        estaAprovado: reviewData.estaAprovado
+        estaAprovado: reviewData.estaAprovado,
       });
-      showMessage('Revisão submetida com sucesso!', 'success');
+      showMessage('Parecer de revisão submetido com sucesso!', 'success');
       setIsReviewModalOpen(false);
-      buscarArtigos();
+      await buscarArtigos(selectedArtigoId);
     } catch (err: unknown) {
       showMessage(getErrorMessage(err, 'Erro ao submeter revisão'), 'error');
     }
@@ -226,17 +281,41 @@ export default function Dashboard() {
   const getBadgeStatus = (status: string) => {
     switch (status) {
       case 'PENDENTE':
-        return <span className="px-3 py-1 text-sm rounded-full bg-yellow-100 text-yellow-800 font-medium">Pendente</span>;
+        return (
+          <span className="px-3 py-1 text-sm rounded-full bg-yellow-100 text-yellow-800 font-medium">
+            Pendente
+          </span>
+        );
       case 'EM_REVISAO':
-        return <span className="px-3 py-1 text-sm rounded-full bg-blue-100 text-blue-800 font-medium">Em Revisão</span>;
+        return (
+          <span className="px-3 py-1 text-sm rounded-full bg-blue-100 text-blue-800 font-medium">
+            Em Revisão
+          </span>
+        );
       case 'ACEITO':
-        return <span className="px-3 py-1 text-sm rounded-full bg-green-100 text-green-800 font-medium">Aceito</span>;
+        return (
+          <span className="px-3 py-1 text-sm rounded-full bg-green-100 text-green-800 font-medium">
+            Aceito
+          </span>
+        );
       case 'PUBLICADO':
-        return <span className="px-3 py-1 text-sm rounded-full bg-emerald-100 text-emerald-900 font-semibold border border-emerald-200">Publicado</span>;
+        return (
+          <span className="px-3 py-1 text-sm rounded-full bg-emerald-100 text-emerald-900 font-semibold border border-emerald-200">
+            Publicado
+          </span>
+        );
       case 'REJEITADO':
-        return <span className="px-3 py-1 text-sm rounded-full bg-red-100 text-red-800 font-medium">Rejeitado</span>;
+        return (
+          <span className="px-3 py-1 text-sm rounded-full bg-red-100 text-red-800 font-medium">
+            Rejeitado
+          </span>
+        );
       default:
-        return <span className="px-3 py-1 text-sm rounded-full bg-gray-100 text-gray-800 font-medium">{status}</span>;
+        return (
+          <span className="px-3 py-1 text-sm rounded-full bg-gray-100 text-gray-800 font-medium">
+            {status}
+          </span>
+        );
     }
   };
 
@@ -259,8 +338,8 @@ export default function Dashboard() {
             <h1 className="text-3xl font-bold text-gray-900 tracking-tight">Dashboard de Artigos</h1>
           </div>
           {role === 'AUTOR' && (
-            <Link 
-              href="/submeter" 
+            <Link
+              href="/submeter"
               className="bg-black hover:bg-gray-800 text-white font-medium py-2.5 px-5 rounded-lg transition-colors inline-block shadow-sm"
             >
               Nova Submissão
@@ -284,306 +363,432 @@ export default function Dashboard() {
         ) : (
           <div className="grid gap-4">
             {artigos.map((artigo) => {
-              const jaRevisadoPorMim = role === 'REVISOR' && artigo.revisoes.some(r => r.revisorId === userId);
+              const jaRevisadoPorMim = role === 'REVISOR' && artigo.jaAvaliadoPeloUsuario;
               const ehAutorDoArtigo = role === 'AUTOR' && artigo.autorId === userId;
               const statusFinalOuPublicado =
                 artigo.status === 'ACEITO' ||
                 artigo.status === 'REJEITADO' ||
                 artigo.status === 'PUBLICADO';
+              const estaExpandido = Boolean(expandidosIds[artigo.id]);
+              const detalhe = detalhesPorId[artigo.id];
 
               return (
-              <div key={artigo.id} className="bg-white rounded-xl border border-gray-200 p-6 shadow-sm hover:shadow-md transition-shadow flex flex-col sm:flex-row items-start justify-between gap-4">
-                <div className="flex-1">
-                  <div className="flex flex-wrap items-center gap-2 mb-2">
-                    <h2 className="text-xl font-semibold text-gray-900">{artigo.titulo}</h2>
-                    {artigo.blindReviewAtivo && role === 'REVISOR' && (
-                      <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200">
-                        Modo Blind Review
-                      </span>
-                    )}
-                  </div>
-                  {artigo.resumo && (
-                    <p className="text-sm text-gray-600 mb-3 leading-relaxed">{artigo.resumo}</p>
-                  )}
-                  <div className="flex flex-col gap-1.5 text-sm text-gray-600 mb-4 bg-gray-50 p-3 rounded-lg border border-gray-100">
-                    <p>
-                      <span className="font-semibold text-gray-800">Autor:</span>{' '}
-                      <span className="text-gray-900 font-medium">
-                        {artigo.autorNome || (artigo.autorId === 'ANONIMO' ? 'Autor Anônimo (Double-Blind)' : 'Autor')}
-                      </span>
-                      {artigo.autorInstituicao && (
-                        <span className="text-xs text-gray-500 ml-1.5">({artigo.autorInstituicao})</span>
+                <div
+                  key={artigo.id}
+                  className="bg-white rounded-xl border border-gray-200 p-6 shadow-sm hover:shadow-md transition-shadow flex flex-col sm:flex-row items-start justify-between gap-4"
+                >
+                  <div className="flex-1">
+                    <div className="flex flex-wrap items-center gap-2 mb-2">
+                      <h2 className="text-xl font-semibold text-gray-900">{artigo.titulo}</h2>
+                      {artigo.blindReviewAtivo && role === 'REVISOR' && (
+                        <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200">
+                          Modo Blind Review
+                        </span>
                       )}
-                    </p>
+                    </div>
 
-                    {artigo.nomeArquivoManuscrito && (
-                      <p>
-                        <span className="font-semibold text-gray-800">Manuscrito Anonimizado:</span>{' '}
-                        {artigo.urlManuscrito ? (
-                          <a
-                            href={artigo.urlManuscrito}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="text-blue-700 hover:underline font-medium"
-                          >
-                            {artigo.nomeArquivoManuscrito}
-                          </a>
-                        ) : (
-                          <span className="text-gray-900 font-medium">{artigo.nomeArquivoManuscrito}</span>
-                        )}
-                      </p>
+                    {artigo.resumo && (
+                      <p className="text-sm text-gray-600 mb-3 leading-relaxed">{artigo.resumo}</p>
                     )}
 
-                    {artigo.nomeArquivoIdentificado && (
+                    <div className="flex flex-col gap-1.5 text-sm text-gray-600 mb-3 bg-gray-50 p-3 rounded-lg border border-gray-100">
                       <p>
-                        <span className="font-semibold text-gray-800">Manuscrito Identificado:</span>{' '}
-                        {artigo.urlManuscritoIdentificado ? (
-                          <a
-                            href={artigo.urlManuscritoIdentificado}
-                            target="_blank"
-                            rel="noopener noreferrer"
-                            className="text-indigo-700 hover:underline font-medium"
-                          >
-                            {artigo.nomeArquivoIdentificado}
-                          </a>
-                        ) : (
-                          <span className="text-gray-900 font-medium">{artigo.nomeArquivoIdentificado}</span>
+                        <span className="font-semibold text-gray-800">Autor:</span>{' '}
+                        <span className="text-gray-900 font-medium">{artigo.autorNome}</span>
+                        {artigo.autorInstituicao && (
+                          <span className="text-xs text-gray-500 ml-1.5">
+                            ({artigo.autorInstituicao})
+                          </span>
                         )}
                       </p>
-                    )}
 
-                    <p>
-                      <span className="font-semibold text-gray-800">Editor(a):</span>{' '}
-                      <span className="text-gray-900 font-medium">
-                        {artigo.editorNome || (artigo.editorId ? 'Editor Designado' : 'Nenhum (Pendente)')}
-                      </span>
-                    </p>
+                      {artigo.nomeArquivoManuscrito && (
+                        <p>
+                          <span className="font-semibold text-gray-800">
+                            Manuscrito Anonimizado:
+                          </span>{' '}
+                          {artigo.urlManuscrito ? (
+                            <a
+                              href={artigo.urlManuscrito}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="text-blue-700 hover:underline font-medium"
+                            >
+                              {artigo.nomeArquivoManuscrito}
+                            </a>
+                          ) : (
+                            <span className="text-gray-900 font-medium">
+                              {artigo.nomeArquivoManuscrito}
+                            </span>
+                          )}
+                        </p>
+                      )}
 
-                    <div className="flex items-start gap-1">
-                      <span className="font-semibold text-gray-800 shrink-0">Revisor(es):</span>
-                      {role === 'EDITOR' ? (
-                        (artigo.revisoresDetalhes && artigo.revisoresDetalhes.length > 0) || artigo.revisoresIds.length > 0 ? (
-                          <span className="inline-flex gap-2 flex-wrap text-gray-900 font-medium">
-                            {(artigo.revisoresDetalhes || artigo.revisoresIds.map((id): RevisorDetalhe => ({ id, nome: id }))).map((rev) => {
-                              const jaSubmeteu = artigo.revisoes.some((r) => r.revisorId === rev.id);
-                              return (
-                                <span key={rev.id} className="inline-flex items-center gap-1 bg-gray-200 px-2 py-0.5 rounded">
+                      {artigo.nomeArquivoIdentificado && (
+                        <p>
+                          <span className="font-semibold text-gray-800">
+                            Manuscrito Identificado:
+                          </span>{' '}
+                          {artigo.urlManuscritoIdentificado ? (
+                            <a
+                              href={artigo.urlManuscritoIdentificado}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="text-indigo-700 hover:underline font-medium"
+                            >
+                              {artigo.nomeArquivoIdentificado}
+                            </a>
+                          ) : (
+                            <span className="text-gray-900 font-medium">
+                              {artigo.nomeArquivoIdentificado}
+                            </span>
+                          )}
+                        </p>
+                      )}
+
+                      <p>
+                        <span className="font-semibold text-gray-800">Editor(a):</span>{' '}
+                        <span className="text-gray-900 font-medium">
+                          {artigo.editorNome ||
+                            (artigo.editorId ? 'Editor Designado' : 'Nenhum (Pendente)')}
+                        </span>
+                      </p>
+
+                      <div className="flex items-start gap-1">
+                        <span className="font-semibold text-gray-800 shrink-0">Revisor(es):</span>
+                        {role === 'EDITOR' ? (
+                          artigo.revisoresAtribuidos.length > 0 ? (
+                            <span className="inline-flex gap-2 flex-wrap text-gray-900 font-medium">
+                              {artigo.revisoresAtribuidos.map((rev) => (
+                                <span
+                                  key={rev.id}
+                                  className="inline-flex items-center gap-1 bg-gray-200 px-2 py-0.5 rounded"
+                                >
                                   {rev.nome}
                                   {rev.instituicao ? ` (${rev.instituicao})` : ''}
-                                  {artigo.editorId === userId && artigo.status === 'EM_REVISAO' && !jaSubmeteu && (
-                                    <button
-                                      onClick={() => handleDesatribuirRevisor(artigo.id, rev.id)}
-                                      className="text-red-500 hover:text-red-700 ml-1 font-bold text-lg leading-none"
-                                      title="Remover Revisor"
-                                    >
-                                      &times;
-                                    </button>
-                                  )}
+                                  {artigo.editorId === userId &&
+                                    artigo.status === 'EM_REVISAO' &&
+                                    !rev.jaAvaliou && (
+                                      <button
+                                        onClick={() => handleDesatribuirRevisor(artigo.id, rev.id)}
+                                        className="text-red-500 hover:text-red-700 ml-1 font-bold text-lg leading-none"
+                                        title="Remover Revisor"
+                                      >
+                                        &times;
+                                      </button>
+                                    )}
                                 </span>
-                              );
-                            })}
+                              ))}
+                            </span>
+                          ) : (
+                            <span className="text-gray-900 font-medium">Nenhum atribuído</span>
+                          )
+                        ) : role === 'REVISOR' ? (
+                          <span className="text-gray-700 font-medium">
+                            Você (avaliação cega ativa)
                           </span>
                         ) : (
-                          <span className="text-gray-900 font-medium">Nenhum atribuído</span>
-                        )
-                      ) : role === 'REVISOR' ? (
-                        <span className="text-gray-700 font-medium">Você (avaliação cega ativa)</span>
-                      ) : (
-                        <span className="text-gray-600 italic">Ocultos (Double-Blind Review)</span>
-                      )}
-                    </div>
+                          <span className="text-gray-600 italic">
+                            Ocultos (Double-Blind Review)
+                          </span>
+                        )}
+                      </div>
 
-                    <p className="mt-1 pt-1 border-t border-gray-200 text-xs text-gray-500">
-                      {role === 'AUTOR'
-                        ? statusFinalOuPublicado
-                          ? `${artigo.revisoes.length} parecer(es) disponível(is) (identidades dos revisores preservadas)`
-                          : 'Pareceres ocultos até a decisão editorial (Double-Blind)'
-                        : role === 'REVISOR'
-                          ? jaRevisadoPorMim
-                            ? 'Sua avaliação já foi registrada neste manuscrito'
-                            : 'Aguardando sua avaliação'
-                          : `Total de ${artigo.revisoes.length} revisão(ões) submetida(s)`}
-                    </p>
-                  </div>
-
-                  {role === 'EDITOR' && artigo.revisoes.length > 0 && (
-                    <div className="mt-4 border-t border-gray-100 pt-4">
-                      <div className="flex items-center justify-between mb-2">
-                        <h4 className="text-sm font-semibold text-gray-800">Avaliações:</h4>
-                        <span className="text-sm font-bold text-gray-900 bg-gray-200 px-2 py-1 rounded">
-                          Média: {(artigo.revisoes.reduce((acc, curr) => acc + curr.nota, 0) / artigo.revisoes.length).toFixed(1)}/5
+                      <div className="mt-1 pt-2 border-t border-gray-200 flex flex-wrap items-center justify-between gap-2 text-xs text-gray-600">
+                        <span>
+                          {role === 'AUTOR'
+                            ? statusFinalOuPublicado
+                              ? `${artigo.totalRevisoes} parecer(es) disponível(is) (revisores anônimos)`
+                              : 'Pareceres ocultos até a decisão editorial (Double-Blind)'
+                            : role === 'REVISOR'
+                              ? jaRevisadoPorMim
+                                ? 'Sua avaliação já foi registrada neste manuscrito'
+                                : 'Aguardando sua avaliação'
+                              : `Revisões: ${artigo.totalRevisoes}/${artigo.totalRevisores}${
+                                  artigo.mediaNotas !== null
+                                    ? ` • Média: ${artigo.mediaNotas}/5`
+                                    : ''
+                                }`}
+                        </span>
+                        <span className="text-slate-500 font-medium">
+                          v{artigo.versao} • {artigo.totalEventosAuditoria} evento(s) no AuditLog
                         </span>
                       </div>
-                      <ul className="space-y-2">
-                        {artigo.revisoes.map((rev, idx) => (
-                          <li key={idx} className="text-sm bg-gray-50 p-3 rounded-lg border border-gray-300">
-                            <span className="font-bold text-black">Nota:</span> <span className="font-bold text-black">{rev.nota}/5</span> |
-                            <span className="font-bold text-black ml-2">Revisor:</span> <span className="text-black">{rev.revisorNome || 'Revisor'}</span> |
-                            <span className="font-bold text-black ml-2">Parecer:</span> {rev.estaAprovado ? <span className="text-green-600 font-bold ml-1">Aprovado</span> : <span className="text-red-600 font-bold ml-1">Reprovado</span>}
-                            <p className="mt-2 text-black font-medium italic border-l-4 border-gray-400 pl-2 bg-gray-100 p-2 rounded">&ldquo;{rev.comentarios}&rdquo;</p>
-                          </li>
-                        ))}
-                      </ul>
                     </div>
-                  )}
 
-                  {role === 'REVISOR' && artigo.revisoes.length > 0 && (
-                    <div className="mt-4 border-t border-gray-100 pt-4">
-                      <h4 className="text-sm font-semibold text-gray-800 mb-2">Minha Avaliação:</h4>
-                      <ul className="space-y-2">
-                        {artigo.revisoes.map((rev, idx) => (
-                          <li key={idx} className="text-sm bg-gray-50 p-3 rounded-lg border border-gray-200">
-                            <span className="font-bold text-gray-900">Nota: {rev.nota}/5</span> |{' '}
-                            <span className="font-bold text-gray-900">Parecer:</span>{' '}
-                            {rev.estaAprovado ? (
-                              <span className="text-green-600 font-bold">Aprovado</span>
-                            ) : (
-                              <span className="text-red-600 font-bold">Reprovado</span>
+                    <button
+                      type="button"
+                      onClick={() => toggleDetalhesArtigo(artigo.id)}
+                      className="text-xs font-semibold text-slate-700 hover:text-black bg-slate-100 hover:bg-slate-200 border border-slate-300 px-3 py-1.5 rounded-lg transition-colors cursor-pointer"
+                    >
+                      {estaExpandido
+                        ? 'Ocultar Pareceres e Trilha de Auditoria'
+                        : 'Ver Pareceres e Trilha de Auditoria'}
+                    </button>
+
+                    {estaExpandido && (
+                      <div className="mt-4 space-y-4">
+                        {carregandoDetalheId === artigo.id && !detalhe ? (
+                          <p className="text-xs text-gray-500 italic">
+                            Consultando projeção detalhada (GetArtigoByIdQuery)...
+                          </p>
+                        ) : detalhe ? (
+                          <>
+                            {role === 'EDITOR' && detalhe.revisoes.length > 0 && (
+                              <div className="border-t border-gray-100 pt-3">
+                                <div className="flex items-center justify-between mb-2">
+                                  <h4 className="text-sm font-semibold text-gray-800">
+                                    Avaliações:
+                                  </h4>
+                                  {detalhe.mediaNotas !== null && (
+                                    <span className="text-sm font-bold text-gray-900 bg-gray-200 px-2 py-1 rounded">
+                                      Média: {detalhe.mediaNotas.toFixed(1)}/5
+                                    </span>
+                                  )}
+                                </div>
+                                <ul className="space-y-2">
+                                  {detalhe.revisoes.map((rev) => (
+                                    <li
+                                      key={rev.id}
+                                      className="text-sm bg-gray-50 p-3 rounded-lg border border-gray-300"
+                                    >
+                                      <span className="font-bold text-black">Nota:</span>{' '}
+                                      <span className="font-bold text-black">{rev.nota}/5</span> |
+                                      <span className="font-bold text-black ml-2">Revisor:</span>{' '}
+                                      <span className="text-black">{rev.revisorNome}</span> |
+                                      <span className="font-bold text-black ml-2">Parecer:</span>{' '}
+                                      {rev.estaAprovado ? (
+                                        <span className="text-green-600 font-bold ml-1">
+                                          Aprovado
+                                        </span>
+                                      ) : (
+                                        <span className="text-red-600 font-bold ml-1">
+                                          Reprovado
+                                        </span>
+                                      )}
+                                      <p className="mt-2 text-black font-medium italic border-l-4 border-gray-400 pl-2 bg-gray-100 p-2 rounded">
+                                        &ldquo;{rev.comentarios}&rdquo;
+                                      </p>
+                                    </li>
+                                  ))}
+                                </ul>
+                              </div>
                             )}
-                            <p className="mt-2 text-gray-700 italic">&ldquo;{rev.comentarios}&rdquo;</p>
-                          </li>
-                        ))}
-                      </ul>
-                    </div>
-                  )}
 
-                  {role === 'AUTOR' && artigo.revisoes.length > 0 && statusFinalOuPublicado && (
-                    <div className="mt-4 border-t border-gray-100 pt-4">
-                      <h4 className="text-sm font-semibold mb-2 text-gray-800">Feedbacks Finais (Revisores Anônimos):</h4>
-                      <ul className="space-y-2">
-                        {artigo.revisoes.map((rev, idx) => (
-                          <li key={idx} className="text-sm bg-gray-50 p-3 rounded-lg border border-gray-200 text-gray-700">
-                            <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-gray-800 mb-1">
-                              <span>{rev.revisorNome || `Revisor #${idx + 1}`}</span>
-                              <span>• Nota {rev.nota}/5</span>
-                              <span className={rev.estaAprovado ? 'text-green-700' : 'text-red-700'}>
-                                • {rev.estaAprovado ? 'Aprovado' : 'Reprovado'}
-                              </span>
-                            </div>
-                            <p className="italic text-gray-600">&ldquo;{rev.comentarios}&rdquo;</p>
-                          </li>
-                        ))}
-                      </ul>
-                    </div>
-                  )}
+                            {role === 'REVISOR' && detalhe.revisoes.length > 0 && (
+                              <div className="border-t border-gray-100 pt-3">
+                                <h4 className="text-sm font-semibold text-gray-800 mb-2">
+                                  Minha Avaliação:
+                                </h4>
+                                <ul className="space-y-2">
+                                  {detalhe.revisoes.map((rev) => (
+                                    <li
+                                      key={rev.id}
+                                      className="text-sm bg-gray-50 p-3 rounded-lg border border-gray-200"
+                                    >
+                                      <span className="font-bold text-gray-900">
+                                        Nota: {rev.nota}/5
+                                      </span>{' '}
+                                      | <span className="font-bold text-gray-900">Parecer:</span>{' '}
+                                      {rev.estaAprovado ? (
+                                        <span className="text-green-600 font-bold">Aprovado</span>
+                                      ) : (
+                                        <span className="text-red-600 font-bold">Reprovado</span>
+                                      )}
+                                      <p className="mt-2 text-gray-700 italic">
+                                        &ldquo;{rev.comentarios}&rdquo;
+                                      </p>
+                                    </li>
+                                  ))}
+                                </ul>
+                              </div>
+                            )}
 
-                  {artigo.historicoAuditoria && artigo.historicoAuditoria.length > 0 && (
-                    <div className="mt-4 border-t border-gray-100 pt-4">
-                      <div className="flex items-center justify-between mb-2">
-                        <h4 className="text-xs font-bold uppercase tracking-wider text-gray-600">
-                          Trilha de Auditoria Imutável (Audit Log • v{artigo.versao ?? 1})
-                        </h4>
-                      </div>
-                      <ol className="space-y-1.5 text-xs text-gray-600 bg-slate-50 p-3 rounded-lg border border-slate-200">
-                        {artigo.historicoAuditoria.map((log) => (
-                          <li key={log.id} className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1 border-b last:border-b-0 border-slate-200/70 pb-1.5 last:pb-0">
-                            <div>
-                              <span className="font-semibold text-slate-800">
-                                {log.estadoAnterior ? `${log.estadoAnterior} → ${log.novoEstado}` : `SUBMETIDO → ${log.novoEstado}`}
-                              </span>
-                              {log.justificativa && (
-                                <span className="text-slate-600 ml-1.5">— {log.justificativa}</span>
+                            {role === 'AUTOR' &&
+                              detalhe.revisoes.length > 0 &&
+                              statusFinalOuPublicado && (
+                                <div className="border-t border-gray-100 pt-3">
+                                  <h4 className="text-sm font-semibold mb-2 text-gray-800">
+                                    Feedbacks Finais (Revisores Anônimos):
+                                  </h4>
+                                  <ul className="space-y-2">
+                                    {detalhe.revisoes.map((rev) => (
+                                      <li
+                                        key={rev.id}
+                                        className="text-sm bg-gray-50 p-3 rounded-lg border border-gray-200 text-gray-700"
+                                      >
+                                        <div className="flex flex-wrap items-center gap-2 text-xs font-semibold text-gray-800 mb-1">
+                                          <span>{rev.revisorNome}</span>
+                                          <span>• Nota {rev.nota}/5</span>
+                                          <span
+                                            className={
+                                              rev.estaAprovado ? 'text-green-700' : 'text-red-700'
+                                            }
+                                          >
+                                            • {rev.estaAprovado ? 'Aprovado' : 'Reprovado'}
+                                          </span>
+                                        </div>
+                                        <p className="italic text-gray-600">
+                                          &ldquo;{rev.comentarios}&rdquo;
+                                        </p>
+                                      </li>
+                                    ))}
+                                  </ul>
+                                </div>
                               )}
-                            </div>
-                            <span className="text-[11px] text-slate-500 shrink-0">
-                              {log.autorNome || 'Sistema'} • {new Date(log.timestamp).toLocaleString('pt-BR')}
-                            </span>
-                          </li>
-                        ))}
-                      </ol>
-                    </div>
-                  )}
+
+                            {detalhe.historicoAuditoria.length > 0 && (
+                              <div className="border-t border-gray-100 pt-3">
+                                <div className="flex items-center justify-between mb-2">
+                                  <h4 className="text-xs font-bold uppercase tracking-wider text-gray-600">
+                                    Trilha de Auditoria Imutável (Audit Log • v{detalhe.versao})
+                                  </h4>
+                                </div>
+                                <ol className="space-y-1.5 text-xs text-gray-600 bg-slate-50 p-3 rounded-lg border border-slate-200">
+                                  {detalhe.historicoAuditoria.map((log) => (
+                                    <li
+                                      key={log.id}
+                                      className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1 border-b last:border-b-0 border-slate-200/70 pb-1.5 last:pb-0"
+                                    >
+                                      <div>
+                                        <span className="font-semibold text-slate-800">
+                                          {log.estadoAnterior
+                                            ? `${log.estadoAnterior} → ${log.novoEstado}`
+                                            : `SUBMETIDO → ${log.novoEstado}`}
+                                        </span>
+                                        {log.justificativa && (
+                                          <span className="text-slate-600 ml-1.5">
+                                            — {log.justificativa}
+                                          </span>
+                                        )}
+                                      </div>
+                                      <span className="text-[11px] text-slate-500 shrink-0">
+                                        {log.autorNome || 'Sistema'} •{' '}
+                                        {new Date(log.timestamp).toLocaleString('pt-BR')}
+                                      </span>
+                                    </li>
+                                  ))}
+                                </ol>
+                              </div>
+                            )}
+                          </>
+                        ) : null}
+                      </div>
+                    )}
+                  </div>
+
+                  <div className="flex flex-col items-end gap-3 shrink-0 sm:min-w-[160px]">
+                    {getBadgeStatus(artigo.status)}
+
+                    {role === 'EDITOR' && !artigo.editorId && (
+                      <button
+                        onClick={() => handleAssumirArtigo(artigo.id)}
+                        className="w-full text-sm font-medium text-white bg-indigo-600 hover:bg-indigo-700 px-3 py-2 rounded-lg transition-colors mt-2 shadow-sm"
+                      >
+                        Assumir Artigo
+                      </button>
+                    )}
+
+                    {role === 'EDITOR' &&
+                      artigo.editorId === userId &&
+                      (artigo.status === 'PENDENTE' || artigo.status === 'EM_REVISAO') && (
+                        <button
+                          onClick={() => openAssignModal(artigo.id)}
+                          className="w-full text-sm font-medium text-white bg-blue-600 hover:bg-blue-700 px-3 py-2 rounded-lg transition-colors mt-2 shadow-sm"
+                        >
+                          Atribuir Revisor
+                        </button>
+                      )}
+
+                    {role === 'EDITOR' &&
+                      artigo.editorId === userId &&
+                      (artigo.status === 'EM_REVISAO' ||
+                        artigo.status === 'ACEITO' ||
+                        artigo.status === 'REJEITADO') && (
+                        <button
+                          onClick={() => openDecideModal(artigo.id)}
+                          disabled={
+                            artigo.status === 'EM_REVISAO' && !artigo.prontoParaDecisaoEditorial
+                          }
+                          className={`w-full text-sm font-medium text-white px-3 py-2 rounded-lg transition-colors mt-2 shadow-sm 
+                          ${
+                            artigo.status === 'EM_REVISAO' && !artigo.prontoParaDecisaoEditorial
+                              ? 'bg-gray-400 cursor-not-allowed opacity-70'
+                              : artigo.status === 'EM_REVISAO'
+                                ? 'bg-purple-600 hover:bg-purple-700'
+                                : 'bg-gray-800 hover:bg-gray-900'
+                          }`}
+                          title={
+                            artigo.status === 'EM_REVISAO' && !artigo.prontoParaDecisaoEditorial
+                              ? 'Aguarde todas as avaliações serem submetidas.'
+                              : ''
+                          }
+                        >
+                          {artigo.status === 'EM_REVISAO' ? 'Decidir Veredito' : 'Alterar Veredito'}
+                        </button>
+                      )}
+
+                    {role === 'EDITOR' &&
+                      artigo.editorId === userId &&
+                      artigo.status === 'ACEITO' && (
+                        <button
+                          onClick={() => handlePublicarArtigo(artigo.id)}
+                          className="w-full text-sm font-medium text-white bg-emerald-600 hover:bg-emerald-700 px-3 py-2 rounded-lg transition-colors mt-1 shadow-sm"
+                        >
+                          Publicar (Revelar Autor)
+                        </button>
+                      )}
+
+                    {role === 'EDITOR' &&
+                      artigo.editorId === userId &&
+                      artigo.totalRevisores === 0 &&
+                      artigo.status !== 'PUBLICADO' && (
+                        <button
+                          onClick={() => handleAbandonarArtigo(artigo.id)}
+                          className="w-full text-sm font-medium text-red-600 bg-red-50 hover:bg-red-100 border border-red-200 px-3 py-2 rounded-lg transition-colors mt-2 shadow-sm"
+                        >
+                          Abandonar Artigo
+                        </button>
+                      )}
+
+                    {role === 'REVISOR' && artigo.status === 'EM_REVISAO' && !jaRevisadoPorMim && (
+                      <button
+                        onClick={() => openReviewModal(artigo)}
+                        className="w-full text-sm font-medium text-white bg-green-600 hover:bg-green-700 px-3 py-2 rounded-lg transition-colors mt-2 shadow-sm"
+                      >
+                        Avaliar Artigo
+                      </button>
+                    )}
+                    {role === 'REVISOR' && jaRevisadoPorMim && artigo.status === 'EM_REVISAO' && (
+                      <button
+                        onClick={() => openReviewModal(artigo)}
+                        className="w-full text-sm font-medium text-white bg-blue-600 hover:bg-blue-700 px-3 py-2 rounded-lg transition-colors mt-2 shadow-sm"
+                      >
+                        Editar Avaliação
+                      </button>
+                    )}
+
+                    {(ehAutorDoArtigo || role === 'EDITOR') && !statusFinalOuPublicado && (
+                      <Link
+                        href={`/artigo/${artigo.id}/editar`}
+                        className="w-full text-center text-sm font-medium text-gray-800 bg-gray-100 hover:bg-gray-200 border border-gray-300 px-3 py-2 rounded-lg transition-colors mt-2 shadow-sm"
+                      >
+                        Alterar Artigo
+                      </Link>
+                    )}
+
+                    {(ehAutorDoArtigo || role === 'EDITOR') && artigo.status !== 'PUBLICADO' && (
+                      <button
+                        onClick={() => openDeleteModal(artigo)}
+                        className="w-full text-sm font-medium text-red-600 bg-red-50 hover:bg-red-100 border border-red-200 px-3 py-2 rounded-lg transition-colors mt-1 shadow-sm"
+                      >
+                        Excluir Artigo
+                      </button>
+                    )}
+                  </div>
                 </div>
-
-                <div className="flex flex-col items-end gap-3 shrink-0 sm:min-w-[160px]">
-                  {getBadgeStatus(artigo.status)}
-                  
-                  {role === 'EDITOR' && !artigo.editorId && (
-                    <button 
-                      onClick={() => handleAssumirArtigo(artigo.id)}
-                      className="w-full text-sm font-medium text-white bg-indigo-600 hover:bg-indigo-700 px-3 py-2 rounded-lg transition-colors mt-2 shadow-sm"
-                    >
-                      Assumir Artigo
-                    </button>
-                  )}
-
-                  {role === 'EDITOR' && artigo.editorId === userId && (artigo.status === 'PENDENTE' || artigo.status === 'EM_REVISAO') && (
-                    <button 
-                      onClick={() => openAssignModal(artigo.id)}
-                      className="w-full text-sm font-medium text-white bg-blue-600 hover:bg-blue-700 px-3 py-2 rounded-lg transition-colors mt-2 shadow-sm"
-                    >
-                      Atribuir Revisor
-                    </button>
-                  )}
-
-                  {role === 'EDITOR' && artigo.editorId === userId && (artigo.status === 'EM_REVISAO' || artigo.status === 'ACEITO' || artigo.status === 'REJEITADO') && (
-                    <button 
-                      onClick={() => openDecideModal(artigo.id)}
-                      disabled={artigo.status === 'EM_REVISAO' && artigo.revisoes.length < artigo.revisoresIds.length}
-                      className={`w-full text-sm font-medium text-white px-3 py-2 rounded-lg transition-colors mt-2 shadow-sm 
-                        ${artigo.status === 'EM_REVISAO' && artigo.revisoes.length < artigo.revisoresIds.length ? 'bg-gray-400 cursor-not-allowed opacity-70' : 
-                          artigo.status === 'EM_REVISAO' ? 'bg-purple-600 hover:bg-purple-700' : 'bg-gray-800 hover:bg-gray-900'}`}
-                      title={artigo.status === 'EM_REVISAO' && artigo.revisoes.length < artigo.revisoresIds.length ? 'Aguarde todas as avaliações serem submetidas.' : ''}
-                    >
-                      {artigo.status === 'EM_REVISAO' ? 'Decidir Veredito' : 'Alterar Veredito'}
-                    </button>
-                  )}
-
-                  {role === 'EDITOR' && artigo.editorId === userId && artigo.status === 'ACEITO' && (
-                    <button
-                      onClick={() => handlePublicarArtigo(artigo.id)}
-                      className="w-full text-sm font-medium text-white bg-emerald-600 hover:bg-emerald-700 px-3 py-2 rounded-lg transition-colors mt-1 shadow-sm"
-                    >
-                      Publicar (Revelar Autor)
-                    </button>
-                  )}
-
-                  {role === 'EDITOR' && artigo.editorId === userId && artigo.revisoresIds.length === 0 && artigo.status !== 'PUBLICADO' && (
-                    <button 
-                      onClick={() => handleAbandonarArtigo(artigo.id)}
-                      className="w-full text-sm font-medium text-red-600 bg-red-50 hover:bg-red-100 border border-red-200 px-3 py-2 rounded-lg transition-colors mt-2 shadow-sm"
-                    >
-                      Abandonar Artigo
-                    </button>
-                  )}
-
-                  {role === 'REVISOR' && artigo.status === 'EM_REVISAO' && !jaRevisadoPorMim && (
-                    <button 
-                      onClick={() => openReviewModal(artigo.id)}
-                      className="w-full text-sm font-medium text-white bg-green-600 hover:bg-green-700 px-3 py-2 rounded-lg transition-colors mt-2 shadow-sm"
-                    >
-                      Avaliar Artigo
-                    </button>
-                  )}
-                  {role === 'REVISOR' && jaRevisadoPorMim && artigo.status === 'EM_REVISAO' && (
-                    <button 
-                      onClick={() => openReviewModal(artigo.id)}
-                      className="w-full text-sm font-medium text-white bg-blue-600 hover:bg-blue-700 px-3 py-2 rounded-lg transition-colors mt-2 shadow-sm"
-                    >
-                      Editar Avaliação
-                    </button>
-                  )}
-
-                  {(ehAutorDoArtigo || role === 'EDITOR') && !statusFinalOuPublicado && (
-                    <Link
-                      href={`/artigo/${artigo.id}/editar`}
-                      className="w-full text-center text-sm font-medium text-gray-800 bg-gray-100 hover:bg-gray-200 border border-gray-300 px-3 py-2 rounded-lg transition-colors mt-2 shadow-sm"
-                    >
-                      Alterar Artigo
-                    </Link>
-                  )}
-
-                  {(ehAutorDoArtigo || role === 'EDITOR') && artigo.status !== 'PUBLICADO' && (
-                    <button
-                      onClick={() => openDeleteModal(artigo)}
-                      className="w-full text-sm font-medium text-red-600 bg-red-50 hover:bg-red-100 border border-red-200 px-3 py-2 rounded-lg transition-colors mt-1 shadow-sm"
-                    >
-                      Excluir Artigo
-                    </button>
-                  )}
-                </div>
-              </div>
-            )})}
+              );
+            })}
           </div>
         )}
       </div>
@@ -596,12 +801,14 @@ export default function Dashboard() {
               <p className="text-sm text-gray-500 mb-6">
                 Selecione revisores sem conflito institucional com o autor.
               </p>
-              
+
               <div className="mb-6">
-                <label className="block text-sm font-medium text-gray-700 mb-2">Revisores Disponíveis</label>
+                <label className="block text-sm font-medium text-gray-700 mb-2">
+                  Revisores Disponíveis
+                </label>
                 <div className="space-y-2 max-h-56 overflow-y-auto p-3 border border-gray-300 rounded-xl bg-gray-50">
-                  {revisores.map(r => {
-                    const artigoAtual = artigos.find(a => a.id === selectedArtigoId);
+                  {revisores.map((r) => {
+                    const artigoAtual = artigos.find((a) => a.id === selectedArtigoId);
                     const jaAtribuido = Boolean(artigoAtual?.revisoresIds.includes(r.id));
                     const mesmoAutor = Boolean(artigoAtual && artigoAtual.autorId === r.id);
                     const instAutor = normalizarInstituicao(artigoAtual?.autorInstituicao);
@@ -622,7 +829,14 @@ export default function Dashboard() {
                           : null;
 
                     return (
-                      <label key={r.id} className={`flex items-start gap-3 p-2.5 rounded-lg transition-colors ${motivoBloqueio ? 'opacity-60 cursor-not-allowed bg-red-50/60' : 'hover:bg-gray-100 cursor-pointer'}`}>
+                      <label
+                        key={r.id}
+                        className={`flex items-start gap-3 p-2.5 rounded-lg transition-colors ${
+                          motivoBloqueio
+                            ? 'opacity-60 cursor-not-allowed bg-red-50/60'
+                            : 'hover:bg-gray-100 cursor-pointer'
+                        }`}
+                      >
                         <input
                           type="checkbox"
                           disabled={Boolean(motivoBloqueio)}
@@ -631,7 +845,9 @@ export default function Dashboard() {
                             if (e.target.checked) {
                               setSelectedRevisoresIds([...selectedRevisoresIds, r.id]);
                             } else {
-                              setSelectedRevisoresIds(selectedRevisoresIds.filter(id => id !== r.id));
+                              setSelectedRevisoresIds(
+                                selectedRevisoresIds.filter((id) => id !== r.id),
+                              );
                             }
                           }}
                           className="w-4 h-4 mt-0.5 text-blue-600 rounded focus:ring-blue-500"
@@ -652,19 +868,21 @@ export default function Dashboard() {
                       </label>
                     );
                   })}
-                  {revisores.length === 0 && <p className="text-sm text-gray-500 italic">Nenhum revisor disponível.</p>}
+                  {revisores.length === 0 && (
+                    <p className="text-sm text-gray-500 italic">Nenhum revisor disponível.</p>
+                  )}
                 </div>
               </div>
             </div>
-            
+
             <div className="bg-gray-50 p-4 border-t border-gray-100 flex justify-end gap-3">
-              <button 
+              <button
                 onClick={() => setIsAssignModalOpen(false)}
                 className="px-5 py-2.5 text-sm font-medium text-gray-700 hover:text-gray-900 bg-white border border-gray-300 hover:bg-gray-50 rounded-xl transition-all"
               >
                 Cancelar
               </button>
-              <button 
+              <button
                 onClick={handleAssignReviewer}
                 disabled={selectedRevisoresIds.length === 0}
                 className="px-5 py-2.5 text-sm font-medium text-white bg-blue-600 hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed rounded-xl transition-all shadow-sm"
@@ -681,56 +899,81 @@ export default function Dashboard() {
           <div className="bg-white rounded-2xl shadow-2xl w-full max-w-lg overflow-hidden animate-in fade-in zoom-in duration-200">
             <div className="p-6">
               <h3 className="text-xl font-bold text-gray-900 mb-1">Avaliar Artigo</h3>
-              <p className="text-sm text-gray-500 mb-6">Forneça seu parecer técnico para o manuscrito.</p>
-              
+              <p className="text-sm text-gray-500 mb-6">
+                Forneça seu parecer técnico para o manuscrito.
+              </p>
+
               <div className="space-y-5">
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-2">Nota Geral (1 a 5)</label>
-                  <input 
-                    type="number" 
-                    min="1" max="5"
+                  <label className="block text-sm font-medium text-gray-700 mb-2">
+                    Nota Geral (1 a 5)
+                  </label>
+                  <input
+                    type="number"
+                    min="1"
+                    max="5"
                     value={reviewData.nota}
-                    onChange={e => setReviewData({...reviewData, nota: Number(e.target.value)})}
+                    onChange={(e) => setReviewData({ ...reviewData, nota: Number(e.target.value) })}
                     className="w-full border border-gray-300 rounded-xl p-3 focus:ring-2 focus:ring-green-500 focus:border-green-500 text-gray-900 outline-none transition-all bg-gray-50"
                   />
                 </div>
 
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-2">Comentários (Feedback ao Autor)</label>
-                  <textarea 
+                  <label className="block text-sm font-medium text-gray-700 mb-2">
+                    Comentários (Feedback ao Autor)
+                  </label>
+                  <textarea
                     rows={4}
                     value={reviewData.comentarios}
-                    onChange={e => setReviewData({...reviewData, comentarios: e.target.value})}
+                    onChange={(e) => setReviewData({ ...reviewData, comentarios: e.target.value })}
                     className="w-full border border-gray-300 rounded-xl p-3 focus:ring-2 focus:ring-green-500 focus:border-green-500 text-gray-900 outline-none transition-all bg-gray-50 resize-y"
                     placeholder="Quais os pontos fortes e fracos deste trabalho?"
                   />
                 </div>
 
                 <div>
-                  <label className="block text-sm font-medium text-gray-700 mb-3">Parecer Final</label>
+                  <label className="block text-sm font-medium text-gray-700 mb-3">
+                    Parecer Final
+                  </label>
                   <div className="flex items-center gap-6 bg-gray-50 p-4 rounded-xl border border-gray-200">
                     <label className="flex items-center gap-2.5 cursor-pointer group">
-                      <div className={`w-5 h-5 rounded-full border flex items-center justify-center ${reviewData.estaAprovado === true ? 'border-green-600 bg-green-600' : 'border-gray-400 bg-white group-hover:border-green-500'}`}>
-                        {reviewData.estaAprovado === true && <div className="w-2 h-2 rounded-full bg-white" />}
+                      <div
+                        className={`w-5 h-5 rounded-full border flex items-center justify-center ${
+                          reviewData.estaAprovado === true
+                            ? 'border-green-600 bg-green-600'
+                            : 'border-gray-400 bg-white group-hover:border-green-500'
+                        }`}
+                      >
+                        {reviewData.estaAprovado === true && (
+                          <div className="w-2 h-2 rounded-full bg-white" />
+                        )}
                       </div>
-                      <input 
-                        type="radio" 
+                      <input
+                        type="radio"
                         name="parecer"
                         checked={reviewData.estaAprovado === true}
-                        onChange={() => setReviewData({...reviewData, estaAprovado: true})}
+                        onChange={() => setReviewData({ ...reviewData, estaAprovado: true })}
                         className="sr-only"
                       />
                       <span className="text-sm font-bold text-gray-900">Aprovar Artigo</span>
                     </label>
                     <label className="flex items-center gap-2.5 cursor-pointer group">
-                      <div className={`w-5 h-5 rounded-full border flex items-center justify-center ${reviewData.estaAprovado === false ? 'border-red-600 bg-red-600' : 'border-gray-400 bg-white group-hover:border-red-500'}`}>
-                        {reviewData.estaAprovado === false && <div className="w-2 h-2 rounded-full bg-white" />}
+                      <div
+                        className={`w-5 h-5 rounded-full border flex items-center justify-center ${
+                          reviewData.estaAprovado === false
+                            ? 'border-red-600 bg-red-600'
+                            : 'border-gray-400 bg-white group-hover:border-red-500'
+                        }`}
+                      >
+                        {reviewData.estaAprovado === false && (
+                          <div className="w-2 h-2 rounded-full bg-white" />
+                        )}
                       </div>
-                      <input 
-                        type="radio" 
+                      <input
+                        type="radio"
                         name="parecer"
                         checked={reviewData.estaAprovado === false}
-                        onChange={() => setReviewData({...reviewData, estaAprovado: false})}
+                        onChange={() => setReviewData({ ...reviewData, estaAprovado: false })}
                         className="sr-only"
                       />
                       <span className="text-sm font-bold text-gray-900">Reprovar Artigo</span>
@@ -741,13 +984,13 @@ export default function Dashboard() {
             </div>
 
             <div className="bg-gray-50 p-4 border-t border-gray-100 flex justify-end gap-3">
-              <button 
+              <button
                 onClick={() => setIsReviewModalOpen(false)}
                 className="px-5 py-2.5 text-sm font-medium text-gray-700 hover:text-gray-900 bg-white border border-gray-300 hover:bg-gray-50 rounded-xl transition-all"
               >
                 Cancelar
               </button>
-              <button 
+              <button
                 onClick={handleSubmitReview}
                 disabled={!reviewData.comentarios.trim()}
                 className="px-5 py-2.5 text-sm font-medium text-white bg-green-600 hover:bg-green-700 disabled:opacity-50 disabled:cursor-not-allowed rounded-xl transition-all shadow-sm"
@@ -764,12 +1007,14 @@ export default function Dashboard() {
           <div className="bg-white rounded-2xl shadow-2xl w-full max-w-md overflow-hidden animate-in fade-in zoom-in duration-200">
             <div className="p-6">
               <h3 className="text-xl font-bold text-gray-900 mb-1">Decidir Veredito Final</h3>
-              <p className="text-sm text-gray-500 mb-6">Tome a decisão final para este artigo baseado nas revisões.</p>
-              
+              <p className="text-sm text-gray-500 mb-6">
+                Tome a decisão final para este artigo baseado nas revisões.
+              </p>
+
               <div className="space-y-4">
                 <label className="flex items-center gap-3 cursor-pointer p-3 rounded-xl border border-gray-200 hover:bg-gray-50 transition-colors">
-                  <input 
-                    type="radio" 
+                  <input
+                    type="radio"
                     name="statusFinal"
                     checked={decideStatus === 'ACEITO'}
                     onChange={() => setDecideStatus('ACEITO')}
@@ -779,8 +1024,8 @@ export default function Dashboard() {
                 </label>
 
                 <label className="flex items-center gap-3 cursor-pointer p-3 rounded-xl border border-gray-200 hover:bg-gray-50 transition-colors">
-                  <input 
-                    type="radio" 
+                  <input
+                    type="radio"
                     name="statusFinal"
                     checked={decideStatus === 'REJEITADO'}
                     onChange={() => setDecideStatus('REJEITADO')}
@@ -803,15 +1048,15 @@ export default function Dashboard() {
                 </div>
               </div>
             </div>
-            
+
             <div className="bg-gray-50 p-4 border-t border-gray-100 flex justify-end gap-3">
-              <button 
+              <button
                 onClick={() => setIsDecideModalOpen(false)}
                 className="px-5 py-2.5 text-sm font-medium text-gray-700 hover:text-gray-900 bg-white border border-gray-300 hover:bg-gray-50 rounded-xl transition-all"
               >
                 Cancelar
               </button>
-              <button 
+              <button
                 onClick={handleDecideStatus}
                 className="px-5 py-2.5 text-sm font-medium text-white bg-purple-600 hover:bg-purple-700 rounded-xl transition-all shadow-sm"
               >
@@ -828,7 +1073,11 @@ export default function Dashboard() {
             <div className="p-6">
               <h3 className="text-xl font-bold text-gray-900 mb-2">Excluir Artigo</h3>
               <p className="text-sm text-gray-600">
-                Tem certeza que deseja excluir o artigo <span className="font-semibold text-gray-900">&ldquo;{artigoParaExcluir.titulo}&rdquo;</span>? Esta ação não poderá ser desfeita.
+                Tem certeza que deseja excluir o artigo{' '}
+                <span className="font-semibold text-gray-900">
+                  &ldquo;{artigoParaExcluir.titulo}&rdquo;
+                </span>
+                ? Esta ação não poderá ser desfeita.
               </p>
             </div>
 
@@ -852,7 +1101,6 @@ export default function Dashboard() {
           </div>
         </div>
       )}
-
     </div>
   );
 }

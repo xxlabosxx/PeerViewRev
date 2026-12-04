@@ -41,7 +41,7 @@ export default function EditarArtigo() {
     const carregarArtigo = async () => {
       try {
         setCarregandoDados(true);
-        const artigo = await api.getArtigoPorId(artigoId, { userId, role });
+        const artigo = await api.getArtigoById(artigoId, { userId, role });
         setDadosFormulario({
           titulo: artigo.titulo || '',
           resumo: artigo.resumo || '',
@@ -96,7 +96,7 @@ export default function EditarArtigo() {
         payload.urlManuscritoIdentificado = uploadIdent.url;
       }
 
-      await api.alterarArtigo(artigoId, payload);
+      await api.atualizarManuscrito(artigoId, payload);
       router.push('/');
     } catch (err: any) {
       setErro(err.message || 'Erro ao alterar artigo. Tente novamente.');

@@ -1,13 +1,91 @@
 import { Injectable } from '@nestjs/common';
+import * as path from 'path';
 import { RecomendacaoRevisao, StatusArtigo } from '@prisma/client';
 import { PrismaService } from '../../../../database/prisma.service';
 import { ArtigoEntity } from '../../domain/entity/artigo.entity';
 import { AuditLogEntity, RegistroAuditoriaTransicao } from '../../domain/entity/audit-log.entity';
+import { RevisaoEntity } from '../../domain/entity/revisao.entity';
 import { ArtigoWriteRepository } from '../../domain/ports/artigo.write.repository';
+import { ManuscritoValueObject } from '../../domain/value-objects/manuscrito.value.object';
+import {
+  StatusArtigoEnum,
+  StatusArtigoValueObject,
+} from '../../domain/value-objects/status.value.object';
 
 @Injectable()
 export class ArtigoPrismaWriteRepository implements ArtigoWriteRepository {
   constructor(private readonly prisma: PrismaService) {}
+
+  async buscarPorId(id: string): Promise<ArtigoEntity | null> {
+    const record = await this.prisma.artigo.findUnique({
+      where: { id },
+      include: {
+        revisores: true,
+        revisoes: true,
+        logs: {
+          orderBy: { timestamp: 'asc' },
+        },
+      },
+    });
+
+    if (!record) return null;
+
+    const manuscrito = ManuscritoValueObject.create({
+      nomeArquivo: path.basename(record.arquivoUrl || 'manuscrito.pdf'),
+      url: record.arquivoUrl,
+    });
+
+    const manuscritoIdentificado = record.arquivoIdentificadoUrl
+      ? ManuscritoValueObject.create({
+          nomeArquivo: path.basename(record.arquivoIdentificadoUrl),
+          url: record.arquivoIdentificadoUrl,
+        })
+      : undefined;
+
+    const revisoes = (record.revisoes || []).map((rev: any) =>
+      RevisaoEntity.create(
+        {
+          artigoId: rev.artigoId,
+          revisorId: rev.revisorId,
+          nota: rev.nota,
+          comentarios: rev.parecer,
+          estaAprovado: rev.recomendacao === RecomendacaoRevisao.ACEITAR,
+        },
+        rev.id,
+      ),
+    );
+
+    const historicoAuditoria = (record.logs || []).map((log: any) =>
+      AuditLogEntity.create(
+        {
+          artigoId: log.artigoId,
+          estadoAnterior: (log.estadoAnterior as StatusArtigoEnum) ?? null,
+          novoEstado: log.novoEstado as StatusArtigoEnum,
+          autorId: log.autorId,
+          justificativa: log.justificativa ?? undefined,
+          timestamp: log.timestamp,
+        },
+        log.id,
+      ),
+    );
+
+    return ArtigoEntity.restore(
+      {
+        titulo: record.titulo,
+        resumo: record.resumo,
+        autorId: record.autorId,
+        editorId: record.editorId ?? undefined,
+        manuscrito,
+        manuscritoIdentificado,
+        status: StatusArtigoValueObject.create(record.status),
+        versao: record.versao,
+        revisoresIds: (record.revisores || []).map((r: any) => r.revisorId),
+        revisoes,
+        historicoAuditoria,
+      },
+      record.id,
+    );
+  }
 
   async salvarComAuditoria(
     artigo: ArtigoEntity,
@@ -23,7 +101,6 @@ export class ArtigoPrismaWriteRepository implements ArtigoWriteRepository {
 
     await this.prisma.$transaction(async (tx) => {
       if (auditoria.estadoAnterior === null) {
-        // Submissão inicial: cria o Artigo e o primeiro AuditLog na mesma transação ACID
         await tx.artigo.create({
           data: {
             id: artigo.id,
@@ -40,7 +117,6 @@ export class ArtigoPrismaWriteRepository implements ArtigoWriteRepository {
           },
         });
       } else {
-        // Transição de estado: aplica Optimistic Locking validando a versão atual
         const resultado = await tx.artigo.updateMany({
           where: {
             id: artigo.id,
@@ -65,7 +141,6 @@ export class ArtigoPrismaWriteRepository implements ArtigoWriteRepository {
           );
         }
 
-        // Sincroniza revisores atribuídos dentro da mesma transação
         await tx.artigosRevisores.deleteMany({
           where: {
             artigoId: artigo.id,
@@ -90,7 +165,6 @@ export class ArtigoPrismaWriteRepository implements ArtigoWriteRepository {
         }
       }
 
-      // Grava o histórico imutável (Append-Only: apenas INSERT, nunca UPDATE ou DELETE)
       await tx.auditLog.create({
         data: {
           id: logEntity.id,

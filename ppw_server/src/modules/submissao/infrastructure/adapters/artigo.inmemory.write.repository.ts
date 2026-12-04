@@ -6,6 +6,32 @@ import { InMemoryArtigoStore } from './artigo.inmemory.store';
 
 @Injectable()
 export class ArtigoInMemoryWriteRepository implements ArtigoWriteRepository {
+  async buscarPorId(id: string): Promise<ArtigoEntity | null> {
+    const artigo = InMemoryArtigoStore.artigos.get(id);
+    if (!artigo) return null;
+
+    const props = artigo.getProps();
+    const logs = InMemoryArtigoStore.auditLogs.get(artigo.id) ?? props.historicoAuditoria ?? [];
+    const versao = InMemoryArtigoStore.versoes.get(artigo.id) ?? artigo.versao;
+
+    return ArtigoEntity.restore(
+      {
+        titulo: props.titulo,
+        resumo: props.resumo,
+        autorId: props.autorId,
+        editorId: props.editorId,
+        manuscrito: props.manuscrito,
+        manuscritoIdentificado: props.manuscritoIdentificado,
+        status: props.status,
+        versao,
+        revisoresIds: [...props.revisoresIds],
+        revisoes: [...props.revisoes],
+        historicoAuditoria: [...logs],
+      },
+      artigo.id,
+    );
+  }
+
   async salvar(artigo: ArtigoEntity): Promise<void> {
     if (!InMemoryArtigoStore.versoes.has(artigo.id)) {
       InMemoryArtigoStore.versoes.set(artigo.id, artigo.versao);
